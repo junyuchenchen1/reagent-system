@@ -169,10 +169,11 @@ def test_batches_api_separates_expired_boxes(client, users, reagent):
 # ------------------------- 库存明细（条形码级） -------------------------
 def test_scan_api_suggests_earlier_expiry_box(client, users, reagent):
     """回归：扫到的盒不是效期最早时，要提示更早到期的在库盒（先进先出）。"""
+    today = datetime.date.today()
     late = _in_stock(reagent, users["mgr"], qty=1, batch="B-LATE",
-                     expire=datetime.date(2027, 12, 1))[0]
+                     expire=today + datetime.timedelta(days=480))[0]
     early = _in_stock(reagent, users["mgr"], qty=1, batch="B-EARLY",
-                      expire=datetime.date(2026, 12, 1))[0]
+                      expire=today + datetime.timedelta(days=120))[0]
 
     d = client.get(f"/stock-out/scan?barcode={late.barcode}").get_json()
     assert d["earlier_count"] == 1
@@ -1480,3 +1481,59 @@ def test_in_export_and_detail_include_serial(client, db_session, users, reagent)
     col = headers.index("序列号")
     values = [ws.cell(row=i, column=col + 1).value for i in range(2, ws.max_row + 1)]
     assert "31012305014743" in values
+
+
+def test_reagent_unbind_di_when_scanned_wrong(client, db_session, reagent):
+    """UDI 扫错试剂、绑到了错档案：编辑弹窗里点 ✕ 就能解除这条 DI 的绑定。"""
+    from app.models.reagent import Reagent
+    from app.models.udi import UdiProduct
+    from app.services import udi_service
+
+    udi_service.bind_reagent("06972235840574", reagent.id)
+    resp = client.post("/basic/reagent/unbind-di",
+                       data={"id": reagent.id, "di": "06972235840574", "csrf_token": "test-token"},
+                       headers={"X-Requested-With": "XMLHttpRequest"})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["ok"] is True
+    assert body["remaining"] == []
+    # 只断开关联：产品记录和档案都还在，之后可以重新绑到正确的档案
+    prod = db_session.session.get(UdiProduct, "06972235840574")
+    assert prod is not None and prod.reagent_id is None
+    assert db_session.session.get(Reagent, reagent.id) is not None
+
+    # 解绑后档案页的编辑按钮 data-dis 也应为空
+    html = client.get("/basic/reagent").get_data(as_text=True)
+    assert 'data-id="%d"' % reagent.id in html
+
+
+def test_reagent_unbind_di_only_touches_own_archive(client, db_session, reagent):
+    """别的档案绑着的 DI，不许借这条档案的接口解掉。"""
+    from app.models.reagent import Reagent
+    from app.models.udi import UdiProduct
+    from app.services import udi_service
+
+    other = Reagent(name="另一条试剂", pack_size=1)
+    db_session.session.add(other)
+    db_session.session.commit()
+    udi_service.bind_reagent("06972235840574", other.id)
+
+    resp = client.post("/basic/reagent/unbind-di",
+                       data={"id": reagent.id, "di": "06972235840574", "csrf_token": "test-token"},
+                       headers={"X-Requested-With": "XMLHttpRequest"})
+    assert resp.status_code == 400
+    assert resp.get_json()["ok"] is False
+    assert db_session.session.get(UdiProduct, "06972235840574").reagent_id == other.id
+
+
+def test_reagent_modal_shows_di_tags_with_unbind(client, db_session, reagent):
+    """档案页编辑按钮带着已绑定的 DI，弹窗里才渲染得出可点 ✕ 的标签。"""
+    from app.services import udi_service
+
+    udi_service.bind_reagent("06972235840574", reagent.id)
+    html = client.get("/basic/reagent").get_data(as_text=True)
+    assert 'data-dis="06972235840574"' in html
+    assert 'id="diTags"' in html
+    assert "unbindDi(" in html
+    assert "/basic/reagent/unbind-di" in html
+

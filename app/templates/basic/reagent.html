@@ -194,6 +194,7 @@
                             <div class="mb-2"><label class="form-label">UDI 产品标识（DI）</label>
                                 <input class="form-control form-control-sm" name="udi_di_new" id="f_di_new"
                                     placeholder="扫码枪直接扫盒码，或手输 14 位数字">
+                                <div id="diTags" class="mt-1"></div>
                                 <div class="form-text" id="diHint"></div></div>
                             <div class="mb-2"><label class="form-label">注册证图片（PNG/JPG）</label>
                                 <input type="file" class="form-control form-control-sm" name="cert_image" accept=".png,.jpg,.jpeg,.bmp">
@@ -241,6 +242,7 @@
         document.getElementById('f_registrant').value = '';
         document.getElementById('f_agent').value = '';
         document.getElementById('f_di_new').value = '';
+        document.getElementById('diTags').innerHTML = '';
         document.getElementById('diHint').textContent = '还没有绑定产品标识，扫一次盒码即可。';
         document.getElementById('certHint').innerHTML = '';
         document.getElementById('modalTitle').textContent = '新增试剂';
@@ -274,9 +276,7 @@
         document.getElementById('f_agent').value = d.agent || '';
         const dis = (d.dis || '').split(',').filter(Boolean);
         document.getElementById('f_di_new').value = '';
-        document.getElementById('diHint').textContent = dis.length
-            ? '已绑定：' + dis.join('、') + '（再扫一次可追加别的规格）'
-            : '还没有绑定产品标识，扫一次盒码即可。';
+        renderDiTags(dis);
         document.getElementById('certHint').innerHTML = d.cert
             ? '<a href="/basic/cert/' + d.cert + '" target="_blank"><i class="bi bi-image"></i> 查看已上传的注册证图片</a>（重新上传将覆盖）'
             : '';
@@ -284,6 +284,58 @@
         document.getElementById('modalTitle').textContent = '编辑试剂';
         updateMinHint();
         new bootstrap.Modal(modalEl).show();
+    }
+    // 已绑定的产品标识：一个个小标签，点 ✕ 就能把绑错的那条解除
+    function renderDiTags(dis) {
+        const box = document.getElementById('diTags');
+        const hint = document.getElementById('diHint');
+        box.innerHTML = '';
+        if (!dis.length) {
+            hint.textContent = '还没有绑定产品标识，扫一次盒码即可。';
+            return;
+        }
+        hint.textContent = '点标签末尾的 \u2715 可解除；也可以在正确档案里扫同一个码，保存后自动改绑过去。';
+        dis.forEach(function (di) {
+            const tag = document.createElement('span');
+            tag.className = 'badge bg-light text-dark border me-1 mb-1';
+            tag.appendChild(document.createTextNode(di));
+            const x = document.createElement('a');
+            x.className = 'ms-1 text-danger text-decoration-none';
+            x.style.cursor = 'pointer';
+            x.textContent = '\u2715';
+            x.title = '解除这条产品标识与本档案的绑定';
+            x.addEventListener('click', function () { unbindDi(di, tag); });
+            tag.appendChild(x);
+            box.appendChild(tag);
+        });
+    }
+    function unbindDi(di, tag) {
+        const rid = document.getElementById('f_id').value;
+        if (!rid) { return; }
+        if (!confirm('解除产品标识 ' + di + ' 与本档案的绑定？\n解除后扫这个码不会再自动对上本档案，可以重新绑到正确的档案。')) {
+            return;
+        }
+        const fd = new FormData();
+        fd.append('id', rid);
+        fd.append('di', di);
+        const meta = document.querySelector("meta[name='csrf-token']");
+        if (meta) { fd.append('csrf_token', meta.content); }
+        fetch('/basic/reagent/unbind-di', {
+            method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        })
+            .then(function (r) {
+                return r.json().catch(function () { return { ok: false, msg: '服务返回异常（HTTP ' + r.status + '）' }; });
+            })
+            .then(function (d) {
+                if (!d.ok) { alert(d.msg || '解除失败'); return; }
+                if (tag && tag.parentNode) { tag.parentNode.removeChild(tag); }
+                const left = d.remaining || [];
+                renderDiTags(left);
+                // 同步列表行编辑按钮上的 data-dis，免得再点开又显示已解除的那条
+                const btn = document.querySelector('button[data-id="' + rid + '"]');
+                if (btn) { btn.dataset.dis = left.join(','); }
+            })
+            .catch(function () { alert('网络异常，解除没成功，请刷新后重试'); });
     }
     function updateMinHint() {
         const u = document.getElementById('f_unit').value || '盒';

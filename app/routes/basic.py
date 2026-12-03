@@ -4,7 +4,7 @@ import os
 import re
 import uuid
 from datetime import datetime
-from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app
+from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app, jsonify
 from flask_login import login_required, current_user
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
@@ -412,6 +412,25 @@ def reagent_save():
 
     flash("保存成功", "success")
     return redirect(url_for("basic.reagent_list"))
+
+
+@basic_bp.route("/reagent/unbind-di", methods=["POST"])
+@login_required
+@manager_required
+def reagent_unbind_di():
+    """解除某个产品标识(DI)与本档案的绑定：UDI 扫错试剂、绑到了错误档案时用。"""
+    rid = request.form.get("id", type=int)
+    di = (request.form.get("di", "") or "").strip()
+    obj = db.session.get(Reagent, rid) if rid else None
+    if obj is None or not di:
+        return jsonify({"ok": False, "msg": "参数不完整，请刷新页面重试"}), 400
+    prod = UdiProduct.query.filter_by(di=di, reagent_id=obj.id).first()
+    if prod is None:
+        return jsonify({"ok": False, "msg": "这条产品标识没有绑在本档案上，可能已被别处改绑"}), 400
+    prod.reagent_id = None
+    db.session.commit()
+    log_operation("基础数据", f"解除产品标识绑定：{di} ← {obj.name}")
+    return jsonify({"ok": True, "di": di, "remaining": udi_service.bound_dis(obj.id)})
 
 
 @basic_bp.route("/reagent/delete", methods=["POST"])
