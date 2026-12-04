@@ -1092,6 +1092,63 @@ def test_udi_import_reads_every_xml_in_package(tmp_path, db_session):
     assert UdiProduct.query.count() == 2
 
 
+def test_udi_import_unpacks_monthly_zip_in_zip(tmp_path, db_session):
+    """月度包是 ZIP 套 ZIP：月度包 → 每天一个 ZIP → XML，要逐层解开全扫到。"""
+    import io
+    import zipfile
+
+    from app.models.udi import UdiProduct
+    from udi_import import import_package
+
+    def xml(di, name):
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n<udid version="1.0"><devices>'
+                f"<device><zxxsdycpbs>{di}</zxxsdycpbs><cpbsbmtxmc>GS1</cpbsbmtxmc>"
+                f"<cpmctymc>{name}</cpmctymc><ggxh>100人份/盒</ggxh>"
+                "<ylqxzcrbarmc>某公司</ylqxzcrbarmc><cplb>试剂</cplb></device>"
+                "</devices></udid>")
+
+    def day_zip(di, name):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(f"UDID_DAY_{di}.xml", xml(di, name))
+        return buf.getvalue()
+
+    month = tmp_path / "UDID_MONTH_UPDATE_202611.zip"
+    with zipfile.ZipFile(month, "w") as zf:
+        zf.writestr("UDID_DAY_UPDATE_20261101.zip",
+                    day_zip("06970000000011", "尿酸测定试剂盒"))
+        zf.writestr("UDID_DAY_UPDATE_20261102.zip",
+                    day_zip("06970000000012", "总胆红素测定试剂盒"))
+        # 月度包里常见的说明文件，不该被当成数据
+        zf.writestr("readme.txt", "说明文件")
+
+    stats = import_package(month)
+    assert stats["files"] == 2
+    assert stats["matched"] == 2
+    assert UdiProduct.query.count() == 2
+
+
+def test_udi_import_inbox_scans_zip_only(tmp_path, db_session, monkeypatch):
+    """udi_inbox 目录模式只认 ZIP：同目录里散落的 XML 不跟着导入。"""
+    import zipfile
+
+    import udi_import
+    from app.models.udi import UdiProduct
+
+    def xml(di, name):
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n<udid version="1.0"><devices>'
+                f"<device><zxxsdycpbs>{di}</zxxsdycpbs><cpmctymc>{name}</cpmctymc>"
+                "</device></devices></udid>")
+
+    (tmp_path / "散落.xml").write_text(xml("06970000000099", "散落试剂盒"), encoding="utf-8")
+    with zipfile.ZipFile(tmp_path / "pack.zip", "w") as zf:
+        zf.writestr("A.xml", xml("06970000000021", "尿素测定试剂盒"))
+
+    stats = udi_import.import_package(tmp_path, zips_only=True)
+    assert stats["files"] == 1
+    assert [p.di for p in UdiProduct.query.all()] == ["06970000000021"]
+
+
 def test_udi_import_accepts_directory(tmp_path, db_session):
     """全量包解压后的目录可直接作为导入参数。"""
     from app.models.udi import UdiProduct

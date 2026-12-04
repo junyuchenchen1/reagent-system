@@ -54,3 +54,7 @@ env/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# UDI 导入包（体积大，不入库；文件夹本身保留）
+udi_inbox/*.zip
+udi_inbox/*.xml

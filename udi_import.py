@@ -1,29 +1,39 @@
 # -*- coding: utf-8 -*-
 """药监局 UDI 发布文件导入器（只导检验试剂子集）
 
-用法：
+用法（最常用）：
+    python udi_import.py                 # 只扫 udi_inbox 目录里的 ZIP
+    python udi_import.py --dry-run       # 先看命中多少条，不写库
+
+也可以指定具体文件或目录：
     python udi_import.py D:\\下载\\UDID_MONTH_UPDATE_202610.zip
-    python udi_import.py D:\\下载\\UDID_DAY_UPDATE_20261119.zip --dry-run
-    python udi_import.py <文件或目录> --all          # 不过滤，导入全部产品（含耗材/设备）
+    python udi_import.py D:\\下载\\UDID_DAY_UPDATE_20261119.zip --all
     python udi_import.py <文件或目录> --limit 1000   # 只导入前 N 条符合条件的产品
 
 发布文件来自 https://udi.nmpa.gov.cn/download.html （每日/每周/每月/全量）。
-一个 ZIP 里会有多个 XML（全量包 1281 个），全部逐个扫描；解压后的目录也可直接传入。
+**月度包是「ZIP 套 ZIP」**：月度 ZIP → 每天一个 ZIP → 里面才是 XML。
+导入器会按层解开（最多 4 层），把里面所有 XML 逐个扫，解压后的目录也能直接传。
 默认按 IVD_KEYWORDS 过滤，只保留检验试剂类产品，库体积小、查得快。
 重复导入同一 DI 会更新产品信息（保留已绑定的试剂关系），个别损坏文件会被跳过并提示。
 """
 import argparse
+import io
 import re
 import sys
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+BASE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE_DIR))
 
 from app.extensions import db                       # noqa: E402
 from app.models.udi import UdiProduct               # noqa: E402
 from app.services.udi_service import IVD_EXCLUDE, IVD_KEYWORDS   # noqa: E402
+
+# 旧的 UDI 发布包放这里，运行不带参数时只扫这个目录
+INBOX_DIR = BASE_DIR / "udi_inbox"
+MAX_ZIP_DEPTH = 4        # 月度包→日包→… 最多解这么深，防止异常包无限递归
 
 # XML 字段（药监局发布文件的拼音缩写字段名）
 F_DI = "zxxsdycpbs"
@@ -81,28 +91,61 @@ def _is_ivd(name: str, reg_no: str, keywords=IVD_KEYWORDS) -> bool:
     return any(k in name for k in keywords) or "试剂" in (reg_no or "")
 
 
-def _iter_sources(path: Path):
-    """逐个产出 (二进制流, 来源名)：直接给 XML、ZIP（内含多个 XML 时逐个来）、目录（遍历其下 XML/ZIP）。"""
+def _iter_zip_streams(zf, prefix: str = "", depth: int = 0):
+    """在已打开的 ZIP 里逐层找 XML：同一层是 XML 就直接产出，是 ZIP 就解下去。
+
+    月度包结构是 月度.zip → 20261101.zip / 20261102.zip … → *.xml，
+    所以必须递归解，不能只看最外层的 namelist()。
+    """
+    for name in sorted(zf.namelist()):
+        if name.endswith("/"):
+            continue                      # 目录条目
+        low = name.lower()
+        if low.endswith(".xml"):
+            with zf.open(name) as stream:
+                yield stream, prefix + Path(name).name
+        elif low.endswith(".zip") and depth < MAX_ZIP_DEPTH:
+            data = zf.read(name)          # 内层 ZIP 一般几 MB，整段读进内存更稳
+            try:
+                with zipfile.ZipFile(io.BytesIO(data)) as inner:
+                    yield from _iter_zip_streams(
+                        inner, prefix + Path(name).stem + "/", depth + 1)
+            except zipfile.BadZipFile as exc:
+                print(f"[UDI] 内层压缩包损坏，跳过：{prefix}{name}（{exc}）")
+
+
+def _iter_sources(path: Path, zips_only: bool = False):
+    """逐个产出 (二进制流, 来源名)。
+
+    - 目录：挑出其中的 .zip（zips_only=True 时严格只认 .zip，udi_inbox 用这个）
+    - ZIP：按层解开，产出里面所有 XML（支持 ZIP 套 ZIP 的月度包）
+    - 单个 XML：直接读
+    """
     if path.is_dir():
-        for item in sorted(path.iterdir()):
-            if item.suffix.lower() in (".xml", ".zip"):
-                yield from _iter_sources(item)
+        want = (".zip",) if zips_only else (".zip", ".xml")
+        files = sorted(p for p in path.iterdir()
+                       if p.is_file() and p.suffix.lower() in want)
+        if not files:
+            print(f"[UDI] {path} 里没有 ZIP 文件，先把这个月的 UDI 包放进去再运行")
+        for item in files:
+            yield from _iter_sources(item)
         return
     if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as zf:
-            names = sorted(n for n in zf.namelist() if n.lower().endswith(".xml"))
-            if not names:
-                raise SystemExit(f"ZIP 内没有 XML 文件：{path.name}")
-            for name in names:
-                with zf.open(name) as stream:
-                    yield stream, f"{path.name}/{Path(name).name}"
+            found = False
+            for stream, origin in _iter_zip_streams(zf):
+                found = True
+                yield stream, f"{path.name}/{origin}"
+            if not found:
+                raise SystemExit(f"ZIP 里没有 XML（也没有内层 ZIP）：{path.name}")
         return
     with open(path, "rb") as stream:
         yield stream, path.name
 
 
 def import_package(path, only_ivd: bool = True, dry_run: bool = False,
-                   limit: int = 0, source: str = "", force_di=None) -> dict:
+                   limit: int = 0, source: str = "", force_di=None,
+                   zips_only: bool = False) -> dict:
     path = Path(path)
     if not path.exists():
         raise SystemExit(f"文件不存在：{path}")
@@ -114,7 +157,7 @@ def import_package(path, only_ivd: bool = True, dry_run: bool = False,
     seen = set()
     pending = 0
     stop = False
-    for stream, origin in _iter_sources(path):
+    for stream, origin in _iter_sources(path, zips_only=zips_only):
         stats["files"] += 1
         src_tag = (source or origin)[:80]
         try:
@@ -194,9 +237,29 @@ def import_package(path, only_ivd: bool = True, dry_run: bool = False,
     return stats
 
 
+def _ensure_inbox() -> Path:
+    """确保 UDI 导入包目录存在，并在里面放一页说明。"""
+    INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    note = INBOX_DIR / "把UDI导入包放这里.txt"
+    if not note.exists():
+        note.write_text(
+            "把药监局下载的 UDI 发布包（.zip）直接放到本文件夹，然后运行：\n"
+            "\n"
+            "    python udi_import.py\n"
+            "\n"
+            "导入程序只扫本文件夹里的 .zip，不会去动下载目录或别的地方。\n"
+            "月度包是 ZIP 套 ZIP（月度包 → 每天一个包 → XML），程序会自己逐层解开，\n"
+            "不用手动解压。重复导入同一个包不会产生重复数据，只会更新产品信息。\n"
+            "先看命中多少条不写库：python udi_import.py --dry-run\n",
+            encoding="utf-8")
+    return INBOX_DIR
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="导入药监局 UDI 发布文件")
-    parser.add_argument("file", help="ZIP / XML / 目录（目录下 XML、ZIP 会逐个导入）")
+    parser = argparse.ArgumentParser(
+        description="导入药监局 UDI 发布文件（不带参数=只扫 udi_inbox 目录里的 ZIP）")
+    parser.add_argument("file", nargs="?", default=None,
+                        help=f"ZIP / XML / 目录；不填则默认扫 {INBOX_DIR}")
     parser.add_argument("--all", action="store_true",
                         help="不过滤，导入全部产品（耗材/设备也导入）")
     parser.add_argument("--dry-run", action="store_true", help="只统计不写库")
@@ -206,6 +269,15 @@ def main() -> None:
                         help="定向补录：指定 DI（逗号分隔），不管名称关键词一律入库；找齐即停止扫描")
     args = parser.parse_args()
 
+    target = Path(args.file) if args.file else _ensure_inbox()
+    if args.file is None:
+        count = len([p for p in target.iterdir()
+                     if p.is_file() and p.suffix.lower() == ".zip"])
+        print(f"[UDI] 导入包目录：{target}（找到 {count} 个 ZIP）")
+        if count == 0:
+            print("[UDI] 目录里还没有 ZIP，把 UDI 发布包放进去再运行即可")
+            return
+
     force = {d.strip() for d in args.di.replace("，", ",").split(",") if d.strip()}
     from app import create_app
     app = create_app()
@@ -213,9 +285,10 @@ def main() -> None:
         if not args.dry_run:
             before = UdiProduct.query.count()
             print(f"[UDI] 导入前已有 {before} 条")
-        stats = import_package(args.file, only_ivd=not args.all,
+        stats = import_package(target, only_ivd=not args.all,
                                dry_run=args.dry_run, limit=args.limit,
-                               source=args.source, force_di=force)
+                               source=args.source, force_di=force,
+                               zips_only=args.file is None)
         print(f"[UDI] 扫描 {stats['scanned']} 条（{stats['files']} 个文件），"
               f"命中检验试剂 {stats['matched']} 条")
         if stats["forced"]:

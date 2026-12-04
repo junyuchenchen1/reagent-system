@@ -330,14 +330,30 @@ waitress-serve --host=0.0.0.0 --port=8000 run:app
 
 **批号和有效期来自码本身，本地 UDI 库只负责回答「这个 DI 是哪个产品」**。解析器（`app/services/udi_service.py::parse_dm`）同时兼容带 GS 分隔符（`\x1d`）、人读括号格式（`(01)…(10)…`）和真实扫码枪常见的无分隔符定长截断写法。
 
-**本地 UDI 产品库**：表 `udi_product`，只存检验试剂子集（每日包 7 千多条里命中约 200 条），查询瞬间返回。导入命令：
+**本地 UDI 产品库**：表 `udi_product`，只存检验试剂子集（每日包 7 千多条里命中约 200 条），查询瞬间返回。
+
+**日常用法：把包丢进 `udi_inbox` 文件夹，然后运行一条命令**
 
 ```bash
-# 只导检验试剂子集（推荐，默认行为）
-python udi_import.py D:\下载\UDID_DAY_UPDATE_20261119.zip
+# 1. 把这个月的 UDI 发布包（.zip，不用解压）放进 udi_inbox
+#    目录在项目根：D:\检验科\试剂\udi_inbox
+# 2. 运行（不带参数 = 只扫 udi_inbox 里的 ZIP）
+python udi_import.py
 
 # 先看命中多少条，不写库
-python udi_import.py D:\下载\UDID_DAY_UPDATE_20261119.zip --dry-run
+python udi_import.py --dry-run
+```
+
+- 月度包是 **ZIP 套 ZIP**（月度包 → 每天一个包 → XML），程序会自己逐层解开（最多 4 层），不用手动解压，内层包损坏只会跳过那一个。
+- 只扫 `udi_inbox` 里的 `.zip`，不会去碰下载目录，也不会把同目录里散落的 XML 混进来。
+- 包放进去后可以一直留着；重复导入同一个包不会产生重复数据，只会更新产品信息（已绑定的试剂关系保留）。
+- 目录里没有 ZIP 时只打印一句提示就退出，不会误跑。
+
+也可以直接指定文件或目录：
+
+```bash
+# 只想导某一个包
+python udi_import.py D:\下载\UDID_DAY_UPDATE_20261119.zip
 
 # 用全量包补历史产品（只导检验试剂子集，包内 1281 个 XML 会全部扫到，约 15~20 分钟）
 python udi_import.py D:\下载\UDID_FULL_RELEASE_20261101.zip
@@ -349,7 +365,7 @@ python udi_import.py D:\下载\UDID_FULL_RELEASE_20261101
 python udi_import.py D:\下载\UDID_FULL_RELEASE_20261101.zip --all
 
 # 定向补录：名称里没有关键词的产品（某款清洗液、稀释液），按 DI 强制入库，找齐即停止扫描
-python udi_import.py D:\下载\UDID_MONTH_UPDATE_202610.zip --di 06947145509262,06972487720754
+python udi_import.py --di 06947145509262,06972487720754
 ```
 
 **过滤规则（会不会漏？）**：药监局文件里 `cplb`（产品类别）只分"耗材 / 设备"，**检验试剂本身也常被标成耗材**，不能用来判断，所以按**产品名称**过滤：
@@ -416,7 +432,7 @@ python udi_import.py D:\下载\UDID_MONTH_UPDATE_202610.zip --di 06947145509262,
 python -m pytest -q
 ```
 
-当前 **91 个用例**（`tests/test_business.py`，Python 3.14 实测全部通过），主要覆盖：
+当前 **93 个用例**（`tests/test_business.py`，Python 3.14 实测全部通过），主要覆盖：
 
 1. 条码 10 位且不重复；
 2. 入库按盒生成条码盒（盒数 = 条码数）；
@@ -500,7 +516,9 @@ python -m pytest -q
 80. 借还台账可导出 Excel，表头含借还单号、对方医院、已归还/未归还；
 81. 借出即扣：锁定 2 盒在库整盒转「已借出」、汇总库存 3→1；还 1 盒后库存回到 2；全还完回到 3；
 82. 在库整盒不够时借出整单拒绝、不落库；
-83. 删除借出单时还没还回的盒自动恢复在库、库存加回（不会卡在「已借出」）。
+83. 删除借出单时还没还回的盒自动恢复在库、库存加回（不会卡在「已借出」）；
+84. 月度包 ZIP 套 ZIP（月度包 → 日包 → XML）能逐层解开，包里 readme 等非 XML 文件被忽略；
+85. udi_inbox 目录模式只认 ZIP，同目录里散落的 XML 不跟着导入。
 
 > 测试夹具（`tests/conftest.py`）在导入 app 之前就把 `SQLITE_PATH` 指向系统临时目录，因此**任何一次 pytest 都不会碰 `instance/reagent.db`**。
 
@@ -529,7 +547,8 @@ python -m pytest -q
 ├── backup.py                # 数据库备份（SQLite 在线备份接口）
 ├── restore.py               # 备份回滚
 ├── migrate.py               # 补齐查询索引（不改结构、不动数据）
-├── udi_import.py            # 药监局 UDI 发布文件导入（默认只导检验试剂子集）
+├── udi_import.py            # 药监局 UDI 发布文件导入（默认扫 udi_inbox 里的 ZIP，支持月度包 ZIP 套 ZIP）
+├── udi_inbox/               # UDI 导入包投递目录：发布包 .zip 放这里，运行 udi_import.py 即导入（*.zip 不入库）
 ├── install.ps1              # Windows 一键部署（含建库、依赖、计划任务、快捷方式、启动）
 ├── uninstall.ps1            # 卸载
 ├── tools/                   # 运维辅助脚本（make_deploy_package.py 生成干净部署包）
