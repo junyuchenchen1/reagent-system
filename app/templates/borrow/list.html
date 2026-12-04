@@ -1,0 +1,85 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import pagination as render_pagination %}
+{% block title %}试剂借还{% endblock %}
+{% block page_title %}试剂借还（外院借入 / 借给外院）{% endblock %}
+
+{% block content %}
+<form class="search-bar d-flex flex-wrap gap-2 align-items-center" method="get">
+    <div class="input-group" style="max-width:240px;">
+        <input class="form-control" name="keyword" value="{{ keyword }}" placeholder="医院 / 单号 / 对接人">
+    </div>
+    <select class="form-select" name="direction">
+        <option value="">全部类型</option>
+        <option value="in" {{ 'selected' if direction == 'in' }}>借入（别人借给我们）</option>
+        <option value="out" {{ 'selected' if direction == 'out' }}>借出（我们借给别人）</option>
+    </select>
+    <select class="form-select" name="status">
+        <option value="">全部状态</option>
+        <option value="pending" {{ 'selected' if status == 'pending' }}>待归还</option>
+        <option value="overdue" {{ 'selected' if status == 'overdue' }}>已逾期</option>
+        <option value="returned" {{ 'selected' if status == 'returned' }}>已归还</option>
+    </select>
+    <button class="btn btn-primary"><i class="bi bi-search"></i> 查询</button>
+    <a class="btn btn-light" href="{{ url_for('borrow.borrow_list') }}"><i class="bi bi-arrow-counterclockwise"></i> 重置</a>
+    <a class="btn btn-light ms-auto" href="{{ url_for('borrow.borrow_export', keyword=keyword, direction=direction, status=status) }}">
+        <i class="bi bi-file-earmark-excel"></i> 导出台账
+    </a>
+    <a class="btn btn-success" href="{{ url_for('borrow.borrow_add', direction='in') }}"><i class="bi bi-box-arrow-in-down"></i> 借入登记</a>
+    <a class="btn btn-outline-primary" href="{{ url_for('borrow.borrow_add', direction='out') }}"><i class="bi bi-box-arrow-up"></i> 借出登记</a>
+</form>
+
+<div class="card">
+    <div class="card-header">
+        <h5><i class="bi bi-arrow-left-right me-2"></i>借还台账</h5>
+    </div>
+    <div class="card-body p-0">
+        {% if pagination.items %}
+        <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead><tr>
+                <th>单号</th><th>类型</th><th>对方医院</th><th>试剂条数</th>
+                <th>借入/借出日期</th><th>计划归还</th><th>实际归还</th><th>状态</th>
+                <th style="width:150px;">操作</th>
+            </tr></thead>
+            <tbody>
+            {% for o in pagination.items %}
+            <tr>
+                <td class="cell-sub">{{ o.order_no }}</td>
+                <td>
+                    {% if o.direction == 'in' %}<span class="badge badge-soft-success">借入</span>
+                    {% else %}<span class="badge badge-soft-primary">借出</span>{% endif %}
+                </td>
+                <td class="cell-main">{{ o.hospital }}
+                    {% if o.contact %}<div class="cell-sub">{{ o.contact }}{% if o.phone %} · {{ o.phone }}{% endif %}</div>{% endif %}
+                </td>
+                <td>{{ o.items|length }} 条 / <span class="fw-bold">{{ o.total_qty }}</span> {{ o.items[0].unit if o.items else '' }}</td>
+                <td>{{ o.borrow_date.strftime('%Y-%m-%d') if o.borrow_date else '-' }}</td>
+                <td>{{ o.due_date.strftime('%Y-%m-%d') if o.due_date else '-' }}</td>
+                <td>{{ o.return_date.strftime('%Y-%m-%d') if o.return_date else '-' }}</td>
+                <td>
+                    {% if o.status == 1 %}<span class="badge badge-soft-success">已归还</span>
+                    {% elif o.is_overdue %}<span class="badge text-bg-danger">已逾期 {{ -o.days_left }} 天</span>
+                    {% else %}<span class="badge badge-soft-warning">待归还{% if o.days_left is not none %}（剩 {{ o.days_left }} 天）{% endif %}</span>{% endif %}
+                </td>
+                <td>
+                    <a class="btn btn-sm btn-light" href="{{ url_for('borrow.borrow_detail', oid=o.id) }}">
+                        <i class="bi bi-eye"></i> 详情
+                    </a>
+                    {% if o.status == 0 %}
+                    <a class="btn btn-sm btn-primary" href="{{ url_for('borrow.borrow_detail', oid=o.id) }}#returnBox">
+                        <i class="bi bi-arrow-return-left"></i> 归还
+                    </a>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        {% else %}
+        <div class="empty"><i class="bi bi-arrow-left-right"></i>暂无借还记录</div>
+        {% endif %}
+    </div>
+</div>
+{{ render_pagination(pagination, 'borrow.borrow_list') }}
+{% endblock %}

@@ -1,0 +1,149 @@
+{% extends 'base.html' %}
+{% block title %}借还单 {{ order.order_no }}{% endblock %}
+{% block page_title %}{{ order.type_text }}单详情{% endblock %}
+
+{% block content %}
+<div class="card mb-3">
+    <div class="card-header">
+        <h5><i class="bi bi-arrow-left-right me-2"></i>{{ order.order_no }}</h5>
+        <div class="ms-auto d-flex align-items-center gap-2">
+            {% if order.status == 1 %}
+            <span class="badge badge-soft-success">已归还</span>
+            {% elif order.is_overdue %}
+            <span class="badge text-bg-danger">已逾期 {{ -order.days_left }} 天</span>
+            {% else %}
+            <span class="badge badge-soft-warning">待归还{% if order.days_left is not none %}（剩 {{ order.days_left }} 天）{% endif %}</span>
+            {% endif %}
+            <a class="btn btn-light btn-sm" href="{{ url_for('borrow.borrow_list') }}">返回列表</a>
+            {% if current_user.is_manager %}
+            <form method="post" action="{{ url_for('borrow.borrow_delete', oid=order.id) }}"
+                  onsubmit="return confirm('确定删除这张借还单？删除后台账里就查不到了。')">
+                <button class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i> 删除</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+    <div class="card-body">
+        <div class="row g-3 small">
+            <div class="col-md-3"><span class="text-muted">类型：</span>
+                {{ '借入（外院借给我们）' if order.direction == 'in' else '借出（我们借给外院）' }}</div>
+            <div class="col-md-3"><span class="text-muted">对方医院：</span><b>{{ order.hospital }}</b></div>
+            <div class="col-md-2"><span class="text-muted">对接人：</span>{{ order.contact or '-' }}</div>
+            <div class="col-md-2"><span class="text-muted">电话：</span>{{ order.phone or '-' }}</div>
+            <div class="col-md-2"><span class="text-muted">登记人：</span>{{ order.operator.real_name if order.operator else '-' }}</div>
+            <div class="col-md-3"><span class="text-muted">{{ '借入日期：' if order.direction == 'in' else '借出日期：' }}</span>
+                {{ order.borrow_date.strftime('%Y-%m-%d') if order.borrow_date else '-' }}</div>
+            <div class="col-md-3"><span class="text-muted">计划归还：</span>
+                {{ order.due_date.strftime('%Y-%m-%d') if order.due_date else '-' }}</div>
+            <div class="col-md-3"><span class="text-muted">实际归还：</span>
+                {{ order.return_date.strftime('%Y-%m-%d') if order.return_date else '-' }}</div>
+            <div class="col-md-3"><span class="text-muted">登记时间：</span>
+                {{ order.create_time.strftime('%Y-%m-%d %H:%M') if order.create_time else '-' }}</div>
+            <div class="col-md-6"><span class="text-muted">事由：</span>{{ order.reason or '-' }}</div>
+            <div class="col-md-6"><span class="text-muted">备注：</span>{{ order.remark or '-' }}</div>
+        </div>
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header">
+        <h5><i class="bi bi-list-check me-2"></i>试剂明细</h5>
+        <span class="ms-auto small text-muted">
+            共 {{ order.items|length }} 条 / {{ order.total_qty }} 件，已还 {{ order.returned_qty }}，未还 {{ order.pending_qty }}
+        </span>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table align-middle mb-0">
+                <thead><tr>
+                    <th>试剂</th><th>规格</th><th>批号</th><th>有效期</th>
+                    <th>数量</th><th>已归还</th><th>未归还</th><th>序列号</th>
+                    {% if order.direction == 'in' %}<th style="width:170px;">领用入库</th>{% endif %}
+                </tr></thead>
+                <tbody>
+                {% for it in order.items %}
+                <tr>
+                    <td class="cell-main">
+                        {{ it.reagent_name }}
+                        {% if it.reagent %}<div class="cell-sub">已关联本院档案</div>{% endif %}
+                    </td>
+                    <td>{{ it.spec or '-' }}</td>
+                    <td>{{ it.batch_no or '-' }}</td>
+                    <td>{{ it.expire_text or '-' }}</td>
+                    <td><span class="fw-bold">{{ it.quantity }}</span> {{ it.unit }}</td>
+                    <td>{{ it.returned_qty or 0 }}</td>
+                    <td>{% if it.pending_qty > 0 %}<span class="text-danger fw-bold">{{ it.pending_qty }}</span>
+                        {% else %}<span class="text-success">0</span>{% endif %}</td>
+                    <td class="cell-sub">{{ it.serial_no or '-' }}</td>
+                    {% if order.direction == 'in' %}
+                    <td>
+                        {% if it.stock_in_id %}
+                        <span class="badge badge-soft-success">已入库</span>
+                        {% elif current_user.is_manager %}
+                        <form method="post" action="{{ url_for('borrow.borrow_item_stock_in', iid=it.id) }}"
+                              onsubmit="return confirm('把这条借入试剂转入本院库存（生成入库单与条码盒）？')">
+                            <button class="btn btn-sm btn-outline-primary">
+                                <i class="bi bi-box-arrow-in-down"></i> 领用入库
+                            </button>
+                        </form>
+                        {% else %}
+                        <span class="text-muted small">仅管理员可操作</span>
+                        {% endif %}
+                    </td>
+                    {% endif %}
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% if order.direction == 'in' %}
+    <div class="card-footer small text-muted">
+        借入的试剂默认只记台账、不进本院库存；确实要上机使用，点「领用入库」才生成入库单和条码盒。
+    </div>
+    {% endif %}
+</div>
+
+{% if order.status == 0 %}
+<div class="card" id="returnBox">
+    <div class="card-header"><h5><i class="bi bi-arrow-return-left me-2"></i>归还登记</h5></div>
+    <form method="post" action="{{ url_for('borrow.borrow_return', oid=order.id) }}">
+        <div class="card-body">
+            <div class="row g-3 mb-3">
+                <div class="col-md-3">
+                    <label class="form-label required">本次归还日期</label>
+                    <input type="date" class="form-control" name="return_date"
+                           value="{{ today.strftime('%Y-%m-%d') }}">
+                </div>
+                <div class="col-md-9 d-flex align-items-end">
+                    <div class="form-text mb-2">
+                        数量按「累计已归还」填写：全还完这单自动关闭；只还一部分就填实际还的数量，单据继续待归还。
+                    </div>
+                </div>
+            </div>
+            <div class="table-responsive">
+                <table class="table align-middle mb-0">
+                    <thead><tr><th>试剂</th><th>批号</th><th>借出/借入数量</th><th style="width:180px;">累计已归还</th></tr></thead>
+                    <tbody>
+                    {% for it in order.items %}
+                    <tr>
+                        <td class="cell-main">{{ it.reagent_name }}{% if it.spec %} <span class="cell-sub">{{ it.spec }}</span>{% endif %}</td>
+                        <td>{{ it.batch_no or '-' }}</td>
+                        <td>{{ it.quantity }} {{ it.unit }}</td>
+                        <td><input type="number" class="form-control form-control-sm" name="returned_{{ it.id }}"
+                                   min="0" max="{{ it.quantity }}" step="1" value="{{ it.returned_qty or 0 }}"></td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="card-footer d-flex">
+            <button type="submit" class="btn btn-primary ms-auto">
+                <i class="bi bi-check-lg"></i> 保存归还
+            </button>
+        </div>
+    </form>
+</div>
+{% endif %}
+{% endblock %}

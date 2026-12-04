@@ -33,8 +33,12 @@
             <i class="bi bi-clipboard-check"></i><span class="nav-label">库存盘点</span>
         </a>
         {% endif %}
-        <a class="nav-item {{ 'active' if ep in ['inventory.temp_list','inventory.temp_add'] }}" href="{{ url_for('inventory.temp_list') }}">
+        <a class="nav-item {{ 'active' if ep == 'inventory.temp_list' }}" href="{{ url_for('inventory.temp_list') }}">
             <i class="bi bi-thermometer-half"></i><span class="nav-label">温湿度记录</span>
+        </a>
+        <a class="nav-item {{ 'active' if ep and ep.startswith('borrow.') }}" href="{{ url_for('borrow.borrow_list') }}">
+            <i class="bi bi-arrow-left-right"></i><span class="nav-label">试剂借还</span>
+            {% if borrow_overdue %}<span class="badge text-bg-danger rounded-pill">{{ borrow_overdue }}</span>{% endif %}
         </a>
 
         <div class="nav-group-title">试剂使用</div>

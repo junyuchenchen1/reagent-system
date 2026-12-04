@@ -8,10 +8,11 @@ from app.models.stock import (
 )
 from app.models.log import OperLog
 from app.models.udi import UdiProduct
+from app.models.borrow import BorrowOrder, BorrowItem
 
 __all__ = [
     "User", "Category", "Supplier", "Reagent",
     "StockIn", "StockOut", "ReagentPack", "PackUse", "Inventory",
     "StockCheck", "StockCheckItem", "BarcodeSequence", "OperLog",
-    "UdiProduct",
+    "UdiProduct", "BorrowOrder", "BorrowItem",
 ]

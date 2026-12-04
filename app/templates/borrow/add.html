@@ -1,0 +1,157 @@
+{% extends 'base.html' %}
+{% block title %}{{ '借入登记' if direction == 'in' else '借出登记' }}{% endblock %}
+{% block page_title %}{{ '试剂借入登记（外院借给我们）' if direction == 'in' else '试剂借出登记（我们借给外院）' }}{% endblock %}
+
+{% block content %}
+<form method="post" id="borrowForm">
+    <input type="hidden" name="direction" value="{{ direction }}">
+
+    <div class="card mb-3">
+        <div class="card-header">
+            <h5><i class="bi bi-person-lines-fill me-2"></i>往来信息</h5>
+            <a class="btn btn-light btn-sm ms-auto" href="{{ url_for('borrow.borrow_list') }}">返回列表</a>
+        </div>
+        <div class="card-body">
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label class="form-label required">对方医院</label>
+                    <input class="form-control" name="hospital" required maxlength="100"
+                           placeholder="如 韶关市第一人民医院"
+                           value="{{ form.hospital if form else '' }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">对接人</label>
+                    <input class="form-control" name="contact" maxlength="50"
+                           value="{{ form.contact if form else '' }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">联系电话</label>
+                    <input class="form-control" name="phone" maxlength="30"
+                           value="{{ form.phone if form else '' }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label required">{{ '借入日期' if direction == 'in' else '借出日期' }}</label>
+                    <input type="date" class="form-control" name="borrow_date"
+                           value="{{ form.borrow_date if form else today.strftime('%Y-%m-%d') }}">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label">计划归还日期</label>
+                    <input type="date" class="form-control" name="due_date"
+                           value="{{ form.due_date if form else '' }}">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">事由</label>
+                    <input class="form-control" name="reason" maxlength="255"
+                           placeholder="如 物流延迟、急诊应急、仪器故障"
+                           value="{{ form.reason if form else '' }}">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label">备注</label>
+                    <input class="form-control" name="remark" maxlength="255"
+                           value="{{ form.remark if form else '' }}">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h5><i class="bi bi-list-check me-2"></i>试剂明细</h5>
+            <button type="button" class="btn btn-sm btn-outline-primary ms-auto" onclick="addRow()">
+                <i class="bi bi-plus-lg"></i> 添加一行
+            </button>
+        </div>
+        <div class="card-body">
+            <div id="itemList" class="d-flex flex-column gap-3"></div>
+            <div class="text-muted small mt-2" id="emptyTip">还没有明细，点右上角「添加一行」。</div>
+        </div>
+        <div class="card-footer d-flex gap-2">
+            <a class="btn btn-light" href="{{ url_for('borrow.borrow_list') }}">取消</a>
+            <button type="submit" class="btn btn-primary ms-auto">
+                <i class="bi bi-check-lg"></i> 保存{{ '借入单' if direction == 'in' else '借出单' }}
+            </button>
+        </div>
+    </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    const DIRECTION = {{ direction|tojson }};
+    const REAGENTS = {{ reagents_json|safe }};
+    const INIT_ROWS = {{ init_rows_json|safe }};
+
+    const body = document.getElementById('itemList');
+    const emptyTip = document.getElementById('emptyTip');
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function reagentOptions(selected) {
+        let html = '<option value="">' + (DIRECTION === 'out' ? '请选择试剂' : '（不选，手填名称）') + '</option>';
+        REAGENTS.forEach(function (r) {
+            html += '<option value="' + r.id + '"' + (String(selected) === String(r.id) ? ' selected' : '') +
+                '>' + esc(r.name) + (r.spec ? '（' + esc(r.spec) + '）' : '') + '</option>';
+        });
+        return html;
+    }
+
+    function addRow(data) {
+        data = data || {};
+        const row = document.createElement('div');
+        row.className = 'border rounded p-2 item-row';
+        row.innerHTML =
+            '<div class="row g-2 align-items-end">' +
+            '<div class="col-12 col-md-5"><label class="form-label small text-muted mb-1">试剂</label>' +
+            '<select class="form-select form-select-sm" name="item_reagent_id" onchange="pickReagent(this)">'
+            + reagentOptions(data.reagent_id || '') + '</select></div>' +
+            '<div class="col-7 col-md-4"><label class="form-label small text-muted mb-1">名称</label>' +
+            '<input class="form-control form-control-sm" name="item_name" maxlength="150" value="' + esc(data.name) + '"></div>' +
+            '<div class="col-5 col-md-3"><label class="form-label small text-muted mb-1">规格</label>' +
+            '<input class="form-control form-control-sm" name="item_spec" maxlength="100" value="' + esc(data.spec) + '"></div>' +
+            '</div>' +
+            '<div class="row g-2 align-items-end mt-1">' +
+            '<div class="col-4 col-md-2"><label class="form-label small text-muted mb-1">数量</label>' +
+            '<input type="number" class="form-control form-control-sm" name="item_qty" min="1" step="1" value="' + esc(data.qty || 1) + '"></div>' +
+            '<div class="col-3 col-md-2"><label class="form-label small text-muted mb-1">单位</label>' +
+            '<input class="form-control form-control-sm" name="item_unit" maxlength="10" value="' + esc(data.unit || '盒') + '"></div>' +
+            '<div class="col-5 col-md-3"><label class="form-label small text-muted mb-1">批号</label>' +
+            '<input class="form-control form-control-sm" name="item_batch" maxlength="50" value="' + esc(data.batch) + '"></div>' +
+            '<div class="col-6 col-md-2"><label class="form-label small text-muted mb-1">有效期</label>' +
+            '<input type="date" class="form-control form-control-sm" name="item_expire" value="' + esc(data.expire) + '"></div>' +
+            '<div class="col-4 col-md-2"><label class="form-label small text-muted mb-1">序列号</label>' +
+            '<input class="form-control form-control-sm" name="item_serial" maxlength="64" value="' + esc(data.serial) + '"></div>' +
+            '<div class="col-2 col-md-1 text-end"><button type="button" class="btn btn-sm btn-link text-danger p-0" ' +
+            'onclick="this.closest(\'.item-row\').remove(); syncEmpty();" title="删除本行"><i class="bi bi-trash"></i></button></div>' +
+            '</div>';
+        body.appendChild(row);
+        syncEmpty();
+    }
+
+    function pickReagent(sel) {
+        const row = sel.closest('.item-row');
+        const r = REAGENTS.find(function (x) { return String(x.id) === sel.value; });
+        if (!r) { return; }
+        const name = row.querySelector("input[name='item_name']");
+        const spec = row.querySelector("input[name='item_spec']");
+        const unit = row.querySelector("input[name='item_unit']");
+        // 选了档案就以档案为准，避免名称规格两边不一致
+        name.value = r.name || '';
+        spec.value = r.spec || '';
+        unit.value = r.unit || '盒';
+    }
+
+    function syncEmpty() {
+        emptyTip.style.display = body.children.length ? 'none' : '';
+    }
+
+    if (INIT_ROWS && INIT_ROWS.length) {
+        INIT_ROWS.forEach(addRow);
+    } else {
+        addRow();
+    }
+</script>
+{% endblock %}

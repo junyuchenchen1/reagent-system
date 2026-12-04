@@ -132,6 +132,7 @@ def create_app() -> Flask:
     from app.routes.admin import admin_bp
     from app.routes.report import report_bp
     from app.routes.databackup import databackup_bp
+    from app.routes.borrow import borrow_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(dashboard_bp)
@@ -143,6 +144,7 @@ def create_app() -> Flask:
     app.register_blueprint(admin_bp, url_prefix="/admin")
     app.register_blueprint(report_bp, url_prefix="/report")
     app.register_blueprint(databackup_bp, url_prefix="/databackup")
+    app.register_blueprint(borrow_bp, url_prefix="/borrow")
 
     # ---------- 静态资源缓存（提升局域网访问速度） ----------
     # css/js/字体等静态文件在浏览器端缓存 7 天，Win7 客户端第二次访问
@@ -171,8 +173,9 @@ def create_app() -> Flask:
     # ---------- 全局上下文（模板可直接使用） ----------
     @app.context_processor
     def inject_globals():
-        from datetime import datetime
+        from datetime import datetime, date
         from app.models.stock import StockIn, StockOut
+        from app.models.borrow import BorrowOrder
         return {
             "APP_NAME": "检验科试剂管理系统",
             "DB_TYPE_ACTUAL": app.config.get("DB_TYPE_ACTUAL", ""),
@@ -184,6 +187,11 @@ def create_app() -> Flask:
                 status=StockIn.STATUS_PENDING).count(),
             "pending_out": StockOut.query.filter_by(
                 status=StockOut.STATUS_PENDING).count(),
+            # 借还单里已过计划归还日期、还没还完的条数（侧边栏红点）
+            "borrow_overdue": BorrowOrder.query.filter(
+                BorrowOrder.status == BorrowOrder.STATUS_PENDING,
+                BorrowOrder.due_date.isnot(None),
+                BorrowOrder.due_date < date.today()).count(),
         }
 
     # ---------- 简易全局错误处理 ----------

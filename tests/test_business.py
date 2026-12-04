@@ -4,6 +4,7 @@
 运行： python -m pytest -q
 """
 import datetime
+import re
 
 import pytest
 
@@ -1536,4 +1537,156 @@ def test_reagent_modal_shows_di_tags_with_unbind(client, db_session, reagent):
     assert 'id="diTags"' in html
     assert "unbindDi(" in html
     assert "/basic/reagent/unbind-di" in html
+
+
+# ------------------------- 试剂借还（外院借入 / 借出） -------------------------
+def _borrow_in(client, reagent=None, qty=2, due=None, hospital="韶关市第一人民医院",
+               borrow_date="2026-12-01"):
+    data = {
+        "direction": "in",
+        "hospital": hospital,
+        "contact": "张主任",
+        "phone": "0751-8888888",
+        "borrow_date": borrow_date,
+        "due_date": due or "2026-12-20",
+        "reason": "物流延迟应急",
+        "item_reagent_id": [str(reagent.id) if reagent else ""],
+        "item_name": [reagent.name if reagent else "借用试剂（无档案）"],
+        "item_spec": ["R1 40ml×4"],
+        "item_batch": ["B20261201"],
+        "item_expire": ["2027-12-01"],
+        "item_qty": [str(qty)],
+        "item_unit": ["盒"],
+        "item_serial": [""],
+        "csrf_token": "test-token",
+    }
+    return client.post("/borrow/add", data=data)
+
+
+def test_borrow_in_ledger_does_not_touch_stock(client, db_session, reagent):
+    """借入只记台账：账上多一条借入单，本院库存不变。"""
+    from app.models.borrow import BorrowOrder
+    from app.models.stock import Inventory
+
+    resp = _borrow_in(client, reagent=reagent, qty=2)
+    assert resp.status_code == 302
+    order = BorrowOrder.query.one()
+    assert order.direction == "in"
+    assert re.fullmatch(r"JR\d{8}-\d{4}", order.order_no)
+    assert order.hospital == "韶关市第一人民医院"
+    assert order.status == BorrowOrder.STATUS_PENDING
+    assert order.total_qty == 2
+    assert len(order.items) == 1
+    assert order.items[0].reagent_id == reagent.id
+    assert Inventory.query.count() == 0
+
+    detail = client.get("/borrow/%d" % order.id).get_data(as_text=True)
+    assert order.order_no in detail
+    assert "归还登记" in detail
+
+
+def test_borrow_out_requires_archive_choice(client, db_session):
+    """借出手填名称不行：必须从本院试剂档案里选，否则会把本院库存借出去却查不到。"""
+    from app.models.borrow import BorrowOrder
+
+    resp = client.post("/borrow/add", data={
+        "direction": "out", "hospital": "乳源县人民医院",
+        "borrow_date": "2026-12-01", "due_date": "2026-12-15",
+        "item_reagent_id": [""], "item_name": ["手填试剂"],
+        "item_qty": ["1"], "item_unit": ["盒"],
+        "csrf_token": "test-token",
+    }, follow_redirects=True)
+    assert "借出请从本院试剂档案里选择试剂" in resp.get_data(as_text=True)
+    assert BorrowOrder.query.count() == 0
+
+
+def test_borrow_in_item_can_be_stocked_in(client, db_session, users, reagent):
+    """借入的试剂真要用时，「领用入库」生成已审核入库单并计入本院库存。"""
+    from app.models.borrow import BorrowOrder
+    from app.models.stock import Inventory, ReagentPack, StockIn
+
+    _borrow_in(client, reagent=reagent, qty=2)
+    order = BorrowOrder.query.one()
+    item = order.items[0]
+    resp = client.post("/borrow/item/%d/stock-in" % item.id,
+                       data={"csrf_token": "test-token"})
+    assert resp.status_code == 302
+
+    si = StockIn.query.one()
+    assert si.status == StockIn.STATUS_DONE
+    assert si.quantity == 2
+    assert order.order_no in (si.remark or "")
+    assert Inventory.query.filter_by(reagent_id=reagent.id,
+                                    batch_no="B20261201").one().quantity == 2
+    assert ReagentPack.query.filter_by(stock_in_id=si.id).count() == 2
+    assert item.stock_in_id == si.id
+
+
+def test_borrow_partial_then_full_return(client, db_session, users, reagent):
+    """先还一部分单据还在待归还，全部还完才关闭并记归还日期。"""
+    from app.models.borrow import BorrowOrder
+
+    _borrow_in(client, reagent=reagent, qty=3)
+    order = BorrowOrder.query.one()
+    item = order.items[0]
+
+    client.post("/borrow/%d/return" % order.id, data={
+        "return_date": "2026-12-05", "returned_%d" % item.id: "1",
+        "csrf_token": "test-token"})
+    db_session.session.refresh(order)
+    assert order.status == BorrowOrder.STATUS_PENDING
+    assert order.returned_qty == 1
+    assert order.return_date is None
+
+    client.post("/borrow/%d/return" % order.id, data={
+        "return_date": "2026-12-08", "returned_%d" % item.id: "3",
+        "csrf_token": "test-token"})
+    db_session.session.refresh(order)
+    assert order.status == BorrowOrder.STATUS_RETURNED
+    assert order.pending_qty == 0
+    assert order.return_date.isoformat() == "2026-12-08"
+
+
+def test_borrow_overdue_shows_in_list_and_filter(client, db_session, reagent):
+    """过了计划归还日还没还，列表标红并可按「已逾期」筛出来。"""
+    _borrow_in(client, reagent=reagent, qty=1, due="2020-01-01",
+               borrow_date="2019-12-01")
+    html = client.get("/borrow/").get_data(as_text=True)
+    assert "已逾期" in html
+
+    filtered = client.get("/borrow/?status=overdue").get_data(as_text=True)
+    assert "韶关市第一人民医院" in filtered
+    other = client.get("/borrow/?status=returned").get_data(as_text=True)
+    assert "韶关市第一人民医院" not in other
+
+
+def test_borrow_delete_blocked_after_stock_in(client, db_session, users, reagent):
+    """已经领用入库的单据不能直接删（否则入库单成了孤儿），未入库的可以删。"""
+    from app.models.borrow import BorrowOrder
+
+    _borrow_in(client, reagent=reagent, qty=1)
+    order = BorrowOrder.query.one()
+    item = order.items[0]
+    client.post("/borrow/item/%d/stock-in" % item.id, data={"csrf_token": "test-token"})
+
+    resp = client.post("/borrow/%d/delete" % order.id,
+                       data={"csrf_token": "test-token"}, follow_redirects=True)
+    assert "已经有明细领用入库" in resp.get_data(as_text=True)
+    assert BorrowOrder.query.count() == 1
+
+
+def test_borrow_export_excel(client, db_session, reagent):
+    """借还台账可导出 Excel，表头含借还关键列。"""
+    import io
+    from openpyxl import load_workbook
+
+    _borrow_in(client, reagent=reagent, qty=2)
+    resp = client.get("/borrow/export")
+    assert resp.status_code == 200
+    ws = load_workbook(io.BytesIO(resp.data)).active
+    headers = [c.value for c in ws[1]]
+    assert "借还单号" in headers and "对方医院" in headers
+    assert headers.index("已归还") and headers.index("未归还")
+    rows = [[c.value for c in r] for r in ws.iter_rows(min_row=2)]
+    assert any("韶关市第一人民医院" in [str(v) for v in r] for r in rows)
 
