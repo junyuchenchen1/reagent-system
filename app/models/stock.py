@@ -114,12 +114,14 @@ class ReagentPack(db.Model):
     STATUS_USING = "using"
     STATUS_EMPTY = "empty"
     STATUS_SCRAPPED = "scrapped"
+    STATUS_LENT = "lent"
     STATUS_TEXT = {
         "in_stock": "在库",
         "issued": "已出库",
         "using": "使用中",
         "empty": "已用完",
         "scrapped": "已报废",
+        "lent": "已借出",
     }
 
     id = db.Column(db.Integer, primary_key=True)

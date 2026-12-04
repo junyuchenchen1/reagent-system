@@ -2,7 +2,9 @@
 """试剂借还模型：向别的医院临时借试剂 / 把试剂借给别的医院。
 
 设计要点（与正常出入库严格分开）：
-- 借还只是台账，不动本院正常库存（借入默认不进库存，要上机时再点「领用入库」）
+- 借入只是台账，不动本院正常库存（要上机时再点「领用入库」）
+- 借出直接从本院**在库整盒**扣减：明细上记录锁定的盒条码（pack_barcodes），
+  这些盒状态变为「已借出」；归还时按条码逐盒恢复在库，库存自动加回
 - 借入领用入库后，明细上记 stock_in_id，可追溯到对应入库单
 """
 from datetime import datetime, date
@@ -103,6 +105,8 @@ class BorrowItem(db.Model):
     di = db.Column(db.String(32), comment="产品标识（UDI DI）")
     stock_in_id = db.Column(db.Integer, db.ForeignKey("stock_in.id"),
                             comment="借入领用入库生成的入库单")
+    pack_barcodes = db.Column(db.Text,
+                              comment="借出时锁定的在库盒条码，逗号分隔")
     remark = db.Column(db.String(255))
 
     order = db.relationship("BorrowOrder", back_populates="items")
@@ -119,3 +123,18 @@ class BorrowItem(db.Model):
     @property
     def expire_text(self):
         return self.expire_date.strftime("%Y-%m-%d") if self.expire_date else ""
+
+    @property
+    def pack_list(self):
+        """借出时锁定的盒条码列表"""
+        return [b for b in (self.pack_barcodes or "").split(",") if b]
+
+    @property
+    def lent_pack_list(self):
+        """仍在外面、尚未还回的盒条码（已还的前 returned_qty 个不算）"""
+        return self.pack_list[self.returned_qty or 0:]
+
+    @property
+    def holds_stock(self):
+        """这条明细是否占用了本院在库盒（借出才有）"""
+        return bool(self.pack_list)

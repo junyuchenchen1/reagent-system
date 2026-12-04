@@ -1600,6 +1600,86 @@ def test_borrow_out_requires_archive_choice(client, db_session):
     assert BorrowOrder.query.count() == 0
 
 
+def test_borrow_out_deducts_stock_and_return_restores(client, db_session, users, reagent):
+    """借出即扣：在库整盒转「已借出」、汇总库存减；归还后盒恢复在库、库存加回。"""
+    from app.models.borrow import BorrowOrder
+    from app.models.stock import Inventory, ReagentPack
+
+    _in_stock(reagent, users["admin"], qty=3, batch="B202612")
+    assert Inventory.query.filter_by(reagent_id=reagent.id).one().quantity == 3
+
+    resp = client.post("/borrow/add", data={
+        "direction": "out", "hospital": "乳源县人民医院",
+        "contact": "刘老师", "borrow_date": "2026-12-04",
+        "due_date": "2026-12-20", "reason": "急诊应急",
+        "item_reagent_id": [str(reagent.id)], "item_name": [reagent.name],
+        "item_spec": ["R1 40ml×4"], "item_batch": [""], "item_expire": [""],
+        "item_qty": ["2"], "item_unit": ["盒"], "item_serial": [""],
+        "csrf_token": "test-token",
+    })
+    assert resp.status_code == 302
+    order = BorrowOrder.query.one()
+    item = order.items[0]
+    assert re.fullmatch(r"JC\d{8}-\d{4}", order.order_no)
+    assert len(item.pack_list) == 2
+    assert item.batch_no == "B202612"
+    assert ReagentPack.query.filter_by(status=ReagentPack.STATUS_LENT).count() == 2
+    assert Inventory.query.filter_by(reagent_id=reagent.id).one().quantity == 1
+
+    # 还 1 盒：盒恢复在库、库存加回 1
+    client.post("/borrow/%d/return" % order.id, data={
+        "return_date": "2026-12-10", "returned_%d" % item.id: "1",
+        "csrf_token": "test-token"})
+    db_session.session.refresh(item)
+    assert len(item.lent_pack_list) == 1
+    assert ReagentPack.query.filter_by(status=ReagentPack.STATUS_LENT).count() == 1
+    assert Inventory.query.filter_by(reagent_id=reagent.id).one().quantity == 2
+
+    # 全还完：库存回到 3，单据关闭
+    client.post("/borrow/%d/return" % order.id, data={
+        "return_date": "2026-12-12", "returned_%d" % item.id: "2",
+        "csrf_token": "test-token"})
+    db_session.session.refresh(order)
+    assert order.status == BorrowOrder.STATUS_RETURNED
+    assert len(item.lent_pack_list) == 0
+    assert ReagentPack.query.filter_by(status=ReagentPack.STATUS_LENT).count() == 0
+    assert Inventory.query.filter_by(reagent_id=reagent.id).one().quantity == 3
+
+
+def test_borrow_out_rejects_when_stock_not_enough(client, db_session, users, reagent):
+    """在库盒不够时整单拒绝、不落库，也不能把别批次的盒凑上。"""
+    from app.models.borrow import BorrowOrder
+
+    _in_stock(reagent, users["admin"], qty=1, batch="B202612")
+    resp = client.post("/borrow/add", data={
+        "direction": "out", "hospital": "乐昌市人民医院",
+        "borrow_date": "2026-12-04", "due_date": "2026-12-20",
+        "item_reagent_id": [str(reagent.id)], "item_name": [reagent.name],
+        "item_qty": ["2"], "item_unit": ["盒"], "csrf_token": "test-token",
+    }, follow_redirects=True)
+    assert "在库整盒不够" in resp.get_data(as_text=True)
+    assert BorrowOrder.query.count() == 0
+
+
+def test_borrow_out_delete_puts_boxes_back(client, db_session, users, reagent):
+    """删掉借出单时，还挂在外面的盒必须回到在库，否则盒会永远卡在「已借出」。"""
+    from app.models.borrow import BorrowOrder
+    from app.models.stock import Inventory, ReagentPack
+
+    _in_stock(reagent, users["admin"], qty=2, batch="B202612")
+    client.post("/borrow/add", data={
+        "direction": "out", "hospital": "南雄市人民医院",
+        "borrow_date": "2026-12-04", "due_date": "2026-12-20",
+        "item_reagent_id": [str(reagent.id)], "item_name": [reagent.name],
+        "item_qty": ["2"], "item_unit": ["盒"], "csrf_token": "test-token",
+    })
+    order = BorrowOrder.query.one()
+    client.post("/borrow/%d/delete" % order.id, data={"csrf_token": "test-token"})
+    assert BorrowOrder.query.count() == 0
+    assert ReagentPack.query.filter_by(status=ReagentPack.STATUS_LENT).count() == 0
+    assert Inventory.query.filter_by(reagent_id=reagent.id).one().quantity == 2
+
+
 def test_borrow_in_item_can_be_stocked_in(client, db_session, users, reagent):
     """借入的试剂真要用时，「领用入库」生成已审核入库单并计入本院库存。"""
     from app.models.borrow import BorrowOrder

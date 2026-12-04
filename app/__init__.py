@@ -268,6 +268,7 @@ def create_app() -> Flask:
             _ensure_col("supplier", "license_expire_date", "DATE")
             _ensure_col("supplier", "supplier_type", "VARCHAR(20) DEFAULT '经销商'")
             _ensure_col("supplier", "cert_image", "VARCHAR(255)")
+            _ensure_col("borrow_item", "pack_barcodes", "TEXT")
 
             # 修复历史数据里遗留的空字符串日期：SQLite 的 DATE/DATETIME 列
             # 一旦存了 ''，SQLAlchemy 读取时会抛 ValueError: Invalid

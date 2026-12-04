@@ -57,7 +57,8 @@
             <table class="table align-middle mb-0">
                 <thead><tr>
                     <th>试剂</th><th>规格</th><th>批号</th><th>有效期</th>
-                    <th>数量</th><th>已归还</th><th>未归还</th><th>序列号</th>
+                    <th>数量</th><th>已归还</th><th>未归还</th>
+                    {% if order.direction == 'out' %}<th>借出盒条码</th>{% else %}<th>序列号</th>{% endif %}
                     {% if order.direction == 'in' %}<th style="width:170px;">领用入库</th>{% endif %}
                 </tr></thead>
                 <tbody>
@@ -74,7 +75,15 @@
                     <td>{{ it.returned_qty or 0 }}</td>
                     <td>{% if it.pending_qty > 0 %}<span class="text-danger fw-bold">{{ it.pending_qty }}</span>
                         {% else %}<span class="text-success">0</span>{% endif %}</td>
+                    {% if order.direction == 'out' %}
+                    <td class="cell-sub">
+                        {% for bc in it.pack_list %}
+                        <span class="badge {{ 'badge-soft-success' if loop.index0 < (it.returned_qty or 0) else 'badge-soft-warning' }}">{{ bc }}</span>
+                        {% else %}-{% endfor %}
+                    </td>
+                    {% else %}
                     <td class="cell-sub">{{ it.serial_no or '-' }}</td>
+                    {% endif %}
                     {% if order.direction == 'in' %}
                     <td>
                         {% if it.stock_in_id %}
@@ -100,6 +109,10 @@
     {% if order.direction == 'in' %}
     <div class="card-footer small text-muted">
         借入的试剂默认只记台账、不进本院库存；确实要上机使用，点「领用入库」才生成入库单和条码盒。
+    </div>
+    {% else %}
+    <div class="card-footer small text-muted">
+        借出的试剂已从本院在库整盒中扣减（绿色条码=已还回在库，黄色=仍在外院）。归还登记后这些盒自动恢复在库、库存加回。
     </div>
     {% endif %}
 </div>

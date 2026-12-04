@@ -64,6 +64,11 @@
         <div class="card-body">
             <div id="itemList" class="d-flex flex-column gap-3"></div>
             <div class="text-muted small mt-2" id="emptyTip">还没有明细，点右上角「添加一行」。</div>
+            {% if direction == 'out' %}
+            <div class="alert alert-info small mt-3 mb-0 py-2">
+                借出即从本院<b>在库整盒</b>扣减库存（按效期先进先出自动挑盒），归还时按盒恢复在库、库存自动加回。
+            </div>
+            {% endif %}
         </div>
         <div class="card-footer d-flex gap-2">
             <a class="btn btn-light" href="{{ url_for('borrow.borrow_list') }}">取消</a>
@@ -94,7 +99,8 @@
         let html = '<option value="">' + (DIRECTION === 'out' ? '请选择试剂' : '（不选，手填名称）') + '</option>';
         REAGENTS.forEach(function (r) {
             html += '<option value="' + r.id + '"' + (String(selected) === String(r.id) ? ' selected' : '') +
-                '>' + esc(r.name) + (r.spec ? '（' + esc(r.spec) + '）' : '') + '</option>';
+                '>' + esc(r.name) + (r.spec ? '（' + esc(r.spec) + '）' : '') +
+                (DIRECTION === 'out' ? '｜在库 ' + r.avail + ' 盒' : '') + '</option>';
         });
         return html;
     }
